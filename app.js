@@ -894,7 +894,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
       aiPill.classList.remove('ready', 'proxy');
       if (state.proxyStatus.hasEnvKey) {
         aiPill.classList.add('ready');
-        aiText.textContent = 'Groq AI (.env ready)';
+        aiText.textContent = 'Groq AI (server ready)';
       } else if (state.settings.groqApiKey.trim()) {
         aiPill.classList.add('ready');
         aiText.textContent = state.proxyStatus.proxy ? 'Groq AI (proxy ready)' : 'Groq AI key saved';
@@ -1839,7 +1839,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
                 <p>Used to parse your doctor's instructions into schedule rules and small checkable task notes.</p>
               </div>
               <span class="badge ${hasGroqAvailable() ? 'badge-done' : 'badge-schedule'}">
-                ${proxy.hasEnvKey ? '✓ .env Key Active' : s.groqApiKey.trim() ? '✓ Key Saved' : 'Not Connected'}
+                ${proxy.hasEnvKey ? '✓ Server Key Active' : s.groqApiKey.trim() ? '✓ Key Saved' : 'Not Connected'}
               </span>
             </div>
 
@@ -1847,18 +1847,18 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
               proxy.proxy
                 ? `<div class="analysis-notice success" style="margin-top:0;margin-bottom:16px;">
                     ${ICONS.check}
-                    <div><strong>Local proxy server is running!</strong> Requests go through <span class="code-inline">/api/groq</span> so you won't hit browser CORS blocks.${
-                      proxy.hasEnvKey ? ' Using your <span class="code-inline">GROQ_API_KEY</span> from <span class="code-inline">.env</span>.' : ''
+                    <div><strong>Proxy server is running!</strong> Requests go through <span class="code-inline">/api/groq</span> so you won't hit browser CORS blocks.${
+                      proxy.hasEnvKey ? ' Using your <span class="code-inline">GROQ_API_KEY</span> from server environment.' : ' Add <span class="code-inline">GROQ_API_KEY</span> in Vercel Environment Variables (or <span class="code-inline">.env</span> locally), or paste it below.'
                     }</div>
                   </div>`
                 : `<div class="analysis-notice warn" style="margin-top:0;margin-bottom:16px;">
                     ${ICONS.info}
-                    <div><strong>Running without local proxy.</strong> For guaranteed zero-CORS calls (and keeping your key inside a <span class="code-inline">.env</span> file), double-click <span class="code-inline">start.bat</span> in the <span class="code-inline">medtracker</span> folder to open MedCheck at <span class="code-inline">http://localhost:8787</span>.</div>
+                    <div><strong>Running without proxy server.</strong> On Vercel, make sure <span class="code-inline">api/groq.js</span> is deployed with <span class="code-inline">GROQ_API_KEY</span> in Environment Variables. Locally, run <span class="code-inline">.\\dev</span> or <span class="code-inline">start.bat</span>.</div>
                   </div>`
             }
 
             <div class="field">
-              <label for="groqKeyInput">Groq API Key ${proxy.hasEnvKey ? '<span class="field-sub">(optional override — .env key already detected)</span>' : ''}</label>
+              <label for="groqKeyInput">Groq API Key ${proxy.hasEnvKey ? '<span class="field-sub">(optional override — server key already detected)</span>' : ''}</label>
               <div class="input-with-btn">
                 <input type="password" id="groqKeyInput" class="input" value="${esc(s.groqApiKey)}" placeholder="gsk_...">
                 <button type="button" class="btn btn-secondary" id="toggleKeyVisBtn">Show</button>

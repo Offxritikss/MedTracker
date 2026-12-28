@@ -18,4 +18,10 @@ A lightweight, zero-dependency web interface to track whether you are taking you
    - You can either paste your Groq API key inside **Groq AI & Settings**, or copy `.env.example` to `.env` and fill in `GROQ_API_KEY`.
 2. **Direct open:** You can also double-click `index.html` directly (works with local preview and browser storage; use `start.bat` if your browser blocks direct requests to Groq).
 
+## Deploying to Vercel
+This repo includes Vercel Serverless Functions ([api/status.js](api/status.js) and [api/groq.js](api/groq.js)) so Groq AI works without CORS errors in production:
+1. Import the repo in Vercel (no build command needed).
+2. Go to **Project Settings → Environment Variables** and add `GROQ_API_KEY` with your Groq API key.
+3. Click **Redeploy** so the serverless function picks up the key.
+
 > *Note: MedCheck organizes the prescription instructions you enter and is not a substitute for professional medical advice.*
