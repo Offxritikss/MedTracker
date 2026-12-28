@@ -4,7 +4,7 @@ A lightweight, zero-dependency web interface to track whether you are taking you
 
 ## Features
 - **Guided Add Medicine Wizard (`#/add`)**: Asks for the medicine/cream name, form type (tablet, cream, gel, syrup, drops, spray, etc.), frequency/alternate days, start date, and your doctor's instructions.
-- **Groq AI Prescription Analysis**: Sends your prescription description to Groq (`llama-3.3-70b-versatile` or `llama-3.1-8b-instant`) and generates structured schedule rules plus **small checkable task notes** for every dose or application.
+- **Groq AI Prescription Analysis**: Sends your prescription description to Groq (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, or `qwen/qwen3.8-27b`) and generates structured schedule rules plus **small checkable task notes** for every dose or application.
 - **Today's Tracker (`#/tracker`)**:
   - Smart alternate-day & custom interval logic (e.g., *Actame 20 mg* starting Dec 26 is **Due** on Dec 26, Dec 28, Dec 30 and shows as a **Rest day** on Dec 27).
   - Interactive date strip to check past, present, and upcoming days.

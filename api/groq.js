@@ -32,7 +32,7 @@ module.exports = async function handler(req, res) {
   }
 
   const payload = {
-    model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'llama-3.3-70b-versatile',
+    model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'openai/gpt-oss-120b',
     messages: body.messages,
   };
   if (typeof body.temperature === 'number') payload.temperature = body.temperature;

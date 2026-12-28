@@ -42,15 +42,14 @@
   ];
 
   const GROQ_MODELS = [
-    { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile (Recommended)' },
-    { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant (Fastest)' },
-    { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B' },
-    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
+    { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (Recommended)' },
+    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (Fastest)' },
+    { id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (Multilingual)' },
   ];
 
   const DEFAULT_SETTINGS = {
     groqApiKey: '',
-    groqModel: 'llama-3.3-70b-versatile',
+    groqModel: 'openai/gpt-oss-120b',
   };
 
   /* =========================================================
@@ -293,6 +292,10 @@
 
     state.logs = rawLogs ? safeJsonParse(rawLogs, {}) : {};
     state.settings = { ...DEFAULT_SETTINGS, ...(rawSettings ? safeJsonParse(rawSettings, {}) : {}) };
+    if (!GROQ_MODELS.some((m) => m.id === state.settings.groqModel)) {
+      state.settings.groqModel = DEFAULT_SETTINGS.groqModel;
+      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(state.settings));
+    }
   }
 
   function saveMedicines() {
@@ -633,7 +636,7 @@
   }
 
   async function callGroqChat(messages, { jsonMode = false, temperature = 0.2, maxTokens = 900 } = {}) {
-    const model = state.settings.groqModel || 'llama-3.3-70b-versatile';
+    const model = state.settings.groqModel || DEFAULT_SETTINGS.groqModel;
     const userKey = state.settings.groqApiKey.trim();
 
     const payload = {
@@ -743,7 +746,7 @@ Keep each slot note short, practical, and easy to check off (under 20 words).`;
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
-      { jsonMode: true, temperature: 0.15, maxTokens: 700 }
+      { jsonMode: true, temperature: 0.15, maxTokens: 1500 }
     );
 
     const parsed = extractJsonObject(content);
@@ -834,7 +837,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
           },
           { role: 'user', content: prompt },
         ],
-        { temperature: 0.4, maxTokens: 180 }
+        { temperature: 0.4, maxTokens: 500 }
       );
       state.aiCheckin = { date, text: text.trim(), loading: false };
     } catch (err) {
@@ -2489,7 +2492,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
       try {
         const reply = await callGroqChat(
           [{ role: 'user', content: 'Reply with exactly: Groq connected successfully.' }],
-          { temperature: 0, maxTokens: 30 }
+          { temperature: 0, maxTokens: 300 }
         );
         if (testResult) {
           testResult.innerHTML = `<div class="analysis-notice success">${ICONS.check}<div><strong>Success!</strong> ${esc(reply.trim())}</div></div>`;
