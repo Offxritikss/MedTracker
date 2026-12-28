@@ -1,0 +1,10 @@
+{
+  "name": "medcheck-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local medicine and cream adherence tracker with Groq AI analysis",
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./server.ps1",
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File ./server.ps1"
+  }
+}
