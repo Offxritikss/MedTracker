@@ -8,6 +8,7 @@
     meds: 'medcheck_medicines_v1',
     logs: 'medcheck_logs_v1',
     settings: 'medcheck_settings_v1',
+    sync: 'medcheck_sync_v1',
   };
 
   const FORM_TYPES = [
@@ -247,6 +248,9 @@
     highlightMedId: null,
     aiCheckin: null, // { date, text, mode, loading }
     proxyStatus: { checked: false, proxy: false, hasEnvKey: false },
+    syncConfig: { checked: false, configured: false, syncing: false, error: '' },
+    syncState: { code: '', lastSyncedAt: null, deletedIds: {} },
+    syncTimer: null,
     medicines: [],
     logs: {}, // logs[dateStr][medId][slotId] = { completed: bool, completedAt: iso, note: string }
     settings: { ...DEFAULT_SETTINGS },
@@ -281,11 +285,12 @@
     const rawMeds = localStorage.getItem(STORAGE_KEYS.meds);
     const rawLogs = localStorage.getItem(STORAGE_KEYS.logs);
     const rawSettings = localStorage.getItem(STORAGE_KEYS.settings);
+    const rawSync = localStorage.getItem(STORAGE_KEYS.sync);
 
     if (rawMeds === null) {
       state.medicines = createSampleMedicines();
       // Pre-check yesterday's Actame sample? Leave unchecked or lightly seeded? Keep clean so user can mark!
-      saveMedicines();
+      saveMedicines({ skipSync: true });
     } else {
       state.medicines = safeJsonParse(rawMeds, []);
     }
@@ -296,16 +301,28 @@
       state.settings.groqModel = DEFAULT_SETTINGS.groqModel;
       localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(state.settings));
     }
+    const parsedSync = rawSync ? safeJsonParse(rawSync, {}) : {};
+    state.syncState = {
+      code: typeof parsedSync.code === 'string' ? parsedSync.code : '',
+      lastSyncedAt: parsedSync.lastSyncedAt || null,
+      deletedIds: parsedSync.deletedIds && typeof parsedSync.deletedIds === 'object' ? parsedSync.deletedIds : {},
+    };
   }
 
-  function saveMedicines() {
+  function saveSyncState() {
+    localStorage.setItem(STORAGE_KEYS.sync, JSON.stringify(state.syncState));
+  }
+
+  function saveMedicines({ skipSync = false } = {}) {
     localStorage.setItem(STORAGE_KEYS.meds, JSON.stringify(state.medicines));
     updateSidebarMeta();
+    if (!skipSync) scheduleSyncPush();
   }
 
-  function saveLogs() {
+  function saveLogs({ skipSync = false } = {}) {
     localStorage.setItem(STORAGE_KEYS.logs, JSON.stringify(state.logs));
     updateSidebarMeta();
+    if (!skipSync) scheduleSyncPush();
   }
 
   function saveSettings() {
@@ -386,7 +403,7 @@
     if (!state.logs[dateStr]) state.logs[dateStr] = {};
     if (!state.logs[dateStr][medId]) state.logs[dateStr][medId] = {};
     const prev = state.logs[dateStr][medId][slotId] || { completed: false, completedAt: null, note: '' };
-    state.logs[dateStr][medId][slotId] = { ...prev, ...patch };
+    state.logs[dateStr][medId][slotId] = { ...prev, ...patch, updatedAt: new Date().toISOString() };
     saveLogs();
   }
 
@@ -599,6 +616,176 @@
       aiSummary: `Local preview: ${input.name} scheduled ${freqDesc} starting ${formatShortDate(input.startDate)}.`,
       source: 'local',
     };
+  }
+
+  /* =========================================================
+     Cloud Sync (Laptop <-> Phone via Vercel + Upstash Redis)
+  ========================================================= */
+  function getItemTimestamp(obj) {
+    return String(obj?.updatedAt || obj?.completedAt || obj?.createdAt || '');
+  }
+
+  function mergeSyncPayloads(local, remote) {
+    const deletedIds = { ...(local.deletedIds || {}) };
+    Object.entries(remote?.deletedIds || {}).forEach(([id, ts]) => {
+      if (!deletedIds[id] || String(ts) > String(deletedIds[id])) {
+        deletedIds[id] = String(ts);
+      }
+    });
+
+    const remoteHasRealMeds = (remote?.medicines || []).some((m) => !m.isSample);
+    const medMap = new Map();
+    const considerMed = (med, fromRemote) => {
+      if (!med || !med.id) return;
+      if (!fromRemote && med.isSample && remoteHasRealMeds && !Object.keys(local.logs || {}).length) {
+        return; // Don't re-introduce default sample items onto a synced device with real data
+      }
+      const delTs = deletedIds[med.id];
+      const medTs = getItemTimestamp(med);
+      if (delTs && (!medTs || delTs >= medTs)) return;
+
+      const existing = medMap.get(med.id);
+      if (!existing || medTs > getItemTimestamp(existing)) {
+        medMap.set(med.id, med);
+      }
+    };
+
+    (local.medicines || []).forEach((m) => considerMed(m, false));
+    (remote?.medicines || []).forEach((m) => considerMed(m, true));
+
+    const mergedLogs = {};
+    const mergeLogSource = (src) => {
+      if (!src || typeof src !== 'object') return;
+      Object.entries(src).forEach(([dateStr, medEntries]) => {
+        if (!medEntries || typeof medEntries !== 'object') return;
+        Object.entries(medEntries).forEach(([medId, slotEntries]) => {
+          if (!slotEntries || typeof slotEntries !== 'object') return;
+          Object.entries(slotEntries).forEach(([slotId, entry]) => {
+            if (!entry || typeof entry !== 'object') return;
+            if (!mergedLogs[dateStr]) mergedLogs[dateStr] = {};
+            if (!mergedLogs[dateStr][medId]) mergedLogs[dateStr][medId] = {};
+            const existing = mergedLogs[dateStr][medId][slotId];
+            if (!existing || getItemTimestamp(entry) >= getItemTimestamp(existing)) {
+              mergedLogs[dateStr][medId][slotId] = entry;
+            }
+          });
+        });
+      });
+    };
+
+    mergeLogSource(local.logs);
+    mergeLogSource(remote?.logs);
+
+    return {
+      medicines: Array.from(medMap.values()).sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      ),
+      logs: mergedLogs,
+      deletedIds,
+    };
+  }
+
+  async function checkSyncConfig() {
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      state.syncConfig = { checked: true, configured: false, syncing: false, error: '' };
+      return;
+    }
+    try {
+      const res = await fetch('/api/sync?status=1', { method: 'GET' });
+      if (res.ok) {
+        const data = await res.json();
+        state.syncConfig.configured = Boolean(data.configured);
+      } else {
+        state.syncConfig.configured = false;
+      }
+    } catch {
+      state.syncConfig.configured = false;
+    }
+    state.syncConfig.checked = true;
+    if (state.syncConfig.configured && state.syncState.code.length >= 6) {
+      await syncNow({ silent: true });
+    } else if (state.route === 'settings') {
+      render();
+    }
+  }
+
+  function scheduleSyncPush() {
+    if (!state.syncConfig.configured || state.syncState.code.length < 6) return;
+    if (state.syncTimer) clearTimeout(state.syncTimer);
+    state.syncTimer = setTimeout(() => {
+      state.syncTimer = null;
+      syncNow({ silent: true, pushOnlyIfNeeded: true });
+    }, 650);
+  }
+
+  async function syncNow({ silent = false } = {}) {
+    const code = (state.syncState.code || '').trim();
+    if (!state.syncConfig.configured || code.length < 6 || state.syncConfig.syncing) return false;
+
+    state.syncConfig.syncing = true;
+    state.syncConfig.error = '';
+    if (!silent && state.route === 'settings') render();
+
+    try {
+      const getRes = await fetch('/api/sync', {
+        method: 'GET',
+        headers: { 'X-Sync-Code': code },
+      });
+      const getJson = await getRes.json().catch(() => ({}));
+      if (!getRes.ok) {
+        throw new Error(getJson?.error?.message || `Sync failed (HTTP ${getRes.status})`);
+      }
+      if (getJson.configured === false) {
+        state.syncConfig.configured = false;
+        throw new Error(getJson?.error?.message || 'Cloud storage not configured.');
+      }
+
+      const localSnap = {
+        medicines: state.medicines,
+        logs: state.logs,
+        deletedIds: state.syncState.deletedIds || {},
+      };
+      const remoteData = getJson.exists && getJson.data ? getJson.data : null;
+      const merged = remoteData ? mergeSyncPayloads(localSnap, remoteData) : localSnap;
+
+      const updatedAt = new Date().toISOString();
+      const postRes = await fetch('/api/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Sync-Code': code,
+        },
+        body: JSON.stringify({
+          medicines: merged.medicines,
+          logs: merged.logs,
+          deletedIds: merged.deletedIds,
+          updatedAt,
+        }),
+      });
+      const postJson = await postRes.json().catch(() => ({}));
+      if (!postRes.ok) {
+        throw new Error(postJson?.error?.message || `Sync save failed (HTTP ${postRes.status})`);
+      }
+
+      state.medicines = merged.medicines;
+      state.logs = merged.logs;
+      state.syncState.deletedIds = merged.deletedIds;
+      state.syncState.lastSyncedAt = postJson.updatedAt || updatedAt;
+      saveMedicines({ skipSync: true });
+      saveLogs({ skipSync: true });
+      saveSyncState();
+
+      if (!silent) showToast('Synced with cloud!', 'success');
+      state.syncConfig.syncing = false;
+      render();
+      return true;
+    } catch (err) {
+      state.syncConfig.syncing = false;
+      state.syncConfig.error = err.message || 'Could not sync right now.';
+      if (!silent) showToast(state.syncConfig.error, 'error');
+      if (state.route === 'settings') render();
+      return false;
+    }
   }
 
   /* =========================================================
@@ -1893,6 +2080,77 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
           <section class="card">
             <div class="settings-card-header">
               <div>
+                <h3>Cloud Sync (Laptop ↔ Phone)</h3>
+                <p>Keep the exact same medicines, cream notes, and completion history across every device using a private Sync Code.</p>
+              </div>
+              <span class="badge ${
+                state.syncConfig.configured && state.syncState.code.length >= 6
+                  ? 'badge-done'
+                  : state.syncConfig.configured
+                  ? 'badge-schedule'
+                  : 'badge-paused'
+              }">
+                ${
+                  state.syncConfig.syncing
+                    ? 'Syncing…'
+                    : state.syncConfig.configured && state.syncState.code.length >= 6
+                    ? '✓ Connected'
+                    : state.syncConfig.configured
+                    ? 'Ready to Connect'
+                    : 'Not Set Up Yet'
+                }
+              </span>
+            </div>
+
+            ${
+              state.syncConfig.configured
+                ? `<div class="field">
+                    <label for="syncCodeInput">Private Sync Code <span class="field-sub">(6+ characters — use the exact same code on laptop &amp; phone)</span></label>
+                    <div class="input-with-btn">
+                      <input type="password" id="syncCodeInput" class="input" value="${esc(state.syncState.code)}" placeholder="e.g., my-meds-2026-ritika">
+                      <button type="button" class="btn btn-secondary" id="toggleSyncVisBtn">Show</button>
+                    </div>
+                    <span class="field-sub">Your code is SHA-256 hashed on the server to keep your history private. Changes sync automatically whenever you add a medicine or mark a dose done.</span>
+                  </div>
+                  <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                    <button type="button" class="btn btn-primary" id="connectSyncBtn" ${state.syncConfig.syncing ? 'disabled' : ''}>
+                      ${state.syncConfig.syncing ? 'Syncing…' : state.syncState.code.length >= 6 ? 'Sync Now' : 'Connect & Sync'}
+                    </button>
+                    ${
+                      state.syncState.code
+                        ? `<button type="button" class="btn btn-danger-ghost" id="disconnectSyncBtn">Disconnect</button>`
+                        : ''
+                    }
+                    ${
+                      state.syncState.lastSyncedAt
+                        ? `<span class="field-sub" style="margin-left:auto;">Last synced: ${esc(formatTimeFromIso(state.syncState.lastSyncedAt))}</span>`
+                        : ''
+                    }
+                  </div>
+                  ${
+                    state.syncConfig.error
+                      ? `<div class="analysis-notice error">${ICONS.alert}<div>${esc(state.syncConfig.error)}</div></div>`
+                      : state.syncState.lastSyncedAt
+                      ? `<div class="analysis-notice success">${ICONS.check}<div><strong>Synced!</strong> Open this same Vercel link on your phone, go to <em>Groq AI &amp; Settings</em>, and enter this exact Sync Code.</div></div>`
+                      : ''
+                  }`
+                : `<div class="analysis-notice info" style="margin-top:0;">
+                    ${ICONS.info}
+                    <div>
+                      <strong>One-time Vercel setup (free, ~1 minute):</strong>
+                      <ol style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.55;">
+                        <li>Open your project in <strong>Vercel Dashboard → Storage</strong>.</li>
+                        <li>Create / connect a free <strong>Upstash Redis</strong> database (Vercel auto-adds the env vars).</li>
+                        <li>Click <strong>Redeploy</strong>, then come back here and pick a private Sync Code to use on both your laptop and phone.</li>
+                      </ol>
+                    </div>
+                  </div>`
+            }
+          </section>
+
+          <section class="card">
+            <div class="settings-card-header">
+              <div>
                 <h3>Backup & Data</h3>
                 <p>Export your prescriptions and completion checkmarks as a JSON file, or restore a previous backup.</p>
               </div>
@@ -1991,6 +2249,11 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
     });
 
     document.getElementById('clearSamplesBtn')?.addEventListener('click', () => {
+      const now = new Date().toISOString();
+      state.medicines.filter((m) => m.isSample).forEach((m) => {
+        state.syncState.deletedIds[m.id] = now;
+      });
+      saveSyncState();
       state.medicines = state.medicines.filter((m) => !m.isSample);
       saveMedicines();
       showToast('Sample entries removed.');
@@ -2386,6 +2649,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
         })),
         paused: false,
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       };
 
       if (w.editingId) {
@@ -2428,6 +2692,7 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
         const med = state.medicines.find((m) => m.id === btn.getAttribute('data-toggle-pause'));
         if (!med) return;
         med.paused = !med.paused;
+        med.updatedAt = new Date().toISOString();
         saveMedicines();
         showToast(med.paused ? `Paused ${med.name}.` : `Resumed ${med.name}.`);
         render();
@@ -2443,6 +2708,8 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
         const med = state.medicines.find((m) => m.id === btn.getAttribute('data-delete-med'));
         if (!med) return;
         if (!confirm(`Delete "${med.name}" and hide it from your tracker?`)) return;
+        state.syncState.deletedIds[med.id] = new Date().toISOString();
+        saveSyncState();
         state.medicines = state.medicines.filter((m) => m.id !== med.id);
         saveMedicines();
         showToast(`Deleted ${med.name}.`);
@@ -2505,6 +2772,36 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
       }
     });
 
+    document.getElementById('toggleSyncVisBtn')?.addEventListener('click', (e) => {
+      const inp = document.getElementById('syncCodeInput');
+      if (!inp) return;
+      const isPwd = inp.type === 'password';
+      inp.type = isPwd ? 'text' : 'password';
+      e.target.textContent = isPwd ? 'Hide' : 'Show';
+    });
+
+    document.getElementById('connectSyncBtn')?.addEventListener('click', async () => {
+      const inp = document.getElementById('syncCodeInput');
+      const code = inp ? inp.value.trim() : '';
+      if (code.length < 6) {
+        showToast('Please enter a Sync Code of at least 6 characters.', 'error');
+        inp?.focus();
+        return;
+      }
+      state.syncState.code = code;
+      saveSyncState();
+      await syncNow({ silent: false });
+    });
+
+    document.getElementById('disconnectSyncBtn')?.addEventListener('click', () => {
+      state.syncState.code = '';
+      state.syncState.lastSyncedAt = null;
+      state.syncConfig.error = '';
+      saveSyncState();
+      showToast('Cloud sync disconnected on this device.');
+      render();
+    });
+
     document.getElementById('exportDataBtn')?.addEventListener('click', () => {
       const bundle = {
         exportedAt: new Date().toISOString(),
@@ -2545,10 +2842,12 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
     document.getElementById('loadSampleBtn')?.addEventListener('click', () => {
       const samples = createSampleMedicines();
       samples.forEach((sm) => {
+        delete state.syncState.deletedIds[sm.id];
         if (!state.medicines.some((m) => m.id === sm.id)) {
           state.medicines.push(sm);
         }
       });
+      saveSyncState();
       saveMedicines();
       showToast('Sample prescriptions added.', 'success');
       navigate('tracker');
@@ -2556,6 +2855,11 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
 
     document.getElementById('resetAllBtn')?.addEventListener('click', () => {
       if (!confirm('Reset all medicines and completion checkmarks? Your Groq API key will be kept.')) return;
+      const now = new Date().toISOString();
+      state.medicines.forEach((m) => {
+        state.syncState.deletedIds[m.id] = now;
+      });
+      saveSyncState();
       state.medicines = [];
       state.logs = {};
       saveMedicines();
@@ -2584,6 +2888,12 @@ Write a brief, warm, practical 2-3 sentence adherence check-in for the user. Men
     }
     syncRouteFromHash();
     checkProxyStatus();
+    checkSyncConfig();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.syncConfig.configured && state.syncState.code.length >= 6) {
+        syncNow({ silent: true });
+      }
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);

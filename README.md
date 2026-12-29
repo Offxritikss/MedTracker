@@ -19,9 +19,10 @@ A lightweight, zero-dependency web interface to track whether you are taking you
 2. **Direct open:** You can also double-click `index.html` directly (works with local preview and browser storage; use `start.bat` if your browser blocks direct requests to Groq).
 
 ## Deploying to Vercel
-This repo includes Vercel Serverless Functions ([api/status.js](api/status.js) and [api/groq.js](api/groq.js)) so Groq AI works without CORS errors in production:
+This repo includes Vercel Serverless Functions ([api/status.js](api/status.js), [api/groq.js](api/groq.js), and [api/sync.js](api/sync.js)) so Groq AI and cross-device sync work in production:
 1. Import the repo in Vercel (no build command needed).
 2. Go to **Project Settings → Environment Variables** and add `GROQ_API_KEY` with your Groq API key.
-3. Click **Redeploy** so the serverless function picks up the key.
+3. **Optional (sync laptop ↔ phone):** Go to **Storage → Create / Connect Database → Upstash Redis (free tier)** and connect it to the project. Vercel automatically adds `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`).
+4. Click **Redeploy**, then open **Groq AI & Settings → Cloud Sync** on both your laptop and phone and enter the same private **Sync Code** (6+ characters).
 
 > *Note: MedCheck organizes the prescription instructions you enter and is not a substitute for professional medical advice.*

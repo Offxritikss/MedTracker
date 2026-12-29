@@ -98,6 +98,12 @@ try {
         continue
       }
 
+      if ($Path -eq '/api/sync') {
+        $syncObj = @{ configured = $false } | ConvertTo-Json -Compress
+        Send-JsonResponse -Response $Res -StatusCode 200 -JsonBody $syncObj
+        continue
+      }
+
       if ($Path -eq '/api/groq' -and $Req.HttpMethod -eq 'POST') {
         $headerKey = $Req.Headers['X-Groq-Api-Key']
         $apiKey = if ($headerKey -and $headerKey.Trim()) { $headerKey.Trim() } else { Get-ServerGroqKey }
